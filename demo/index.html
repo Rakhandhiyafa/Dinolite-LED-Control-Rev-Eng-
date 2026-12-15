@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dino-Lite live + LED</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, "Segoe UI", sans-serif; }
+  body { margin: 0; background: #0f1416; color: #e8eef0; display: grid; place-items: center; min-height: 100vh; }
+  main { width: min(960px, 94vw); }
+  h1 { font-size: 1.15rem; font-weight: 600; margin: 1rem 0 0.25rem; }
+  p { margin: 0 0 0.75rem; color: #9fb0b5; font-size: 0.92rem; }
+  .stage { background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 0; }
+  button { font: inherit; padding: 0.55rem 1rem; border-radius: 999px; border: 1px solid #3c4b50;
+           background: #1b2427; color: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #f2f5f6; color: #0f1416; border-color: #f2f5f6; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #status { margin-left: auto; font-size: 0.9rem; color: #9fb0b5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dino-Lite langsung di browser, lampu dari server lokal</h1>
+  <p>Tutup DinoCapture dulu: hanya satu program yang bisa memakai kamera. Foto = seluruh bingkai pada resolusi kamera.</p>
+  <div class="stage"><video id="video" playsinline muted></video></div>
+  <div class="bar">
+    <button id="light" aria-pressed="false" disabled>Lampu</button>
+    <button id="shoot" disabled>Ambil foto</button>
+    <span id="status">Memulai…</span>
+  </div>
+</main>
+<script>
+const video = document.getElementById("video");
+const light = document.getElementById("light");
+const shoot = document.getElementById("shoot");
+const say = (text) => { document.getElementById("status").textContent = text; };
+// Chrome names it "Dino-Lite Premier (a168:0713)": a168 is Dino-Lite's USB vendor id
+const isDinoLite = (label) => /dino-?lite|\(a168:[0-9a-f]{4}\)/i.test(label || "");
+let ledOn = false;
+
+async function setLed(on, keepalive = false) {
+  const response = await fetch("/api/led", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }), keepalive,
+  });
+  const state = await response.json();
+  if (!response.ok) throw new Error(state.detail || `HTTP ${response.status}`);
+  ledOn = state.led === true;
+  light.setAttribute("aria-pressed", String(ledOn));
+  return state;
+}
+
+async function start() {
+  // camera names are only visible once the page may use a camera
+  const probe = await navigator.mediaDevices.getUserMedia({ video: true });
+  probe.getTracks().forEach((track) => track.stop());
+  const scope = (await navigator.mediaDevices.enumerateDevices())
+    .find((device) => device.kind === "videoinput" && isDinoLite(device.label));
+  if (!scope) { say("Dino-Lite tidak ditemukan. Colokkan lalu muat ulang."); return; }
+  try {
+    // the full 4:3 picture (a Dino-Lite Premier gives 640 x 480)
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: {
+      deviceId: { exact: scope.deviceId }, width: { ideal: 1280 }, height: { ideal: 960 }, aspectRatio: { ideal: 4 / 3 } } });
+  } catch (error) {
+    say(error.name === "NotReadableError" ? "Dino-Lite sedang dipakai program lain (DinoCapture?). Tutup, lalu muat ulang."
+      : `Kamera tidak bisa dibuka: ${error.message}`);
+    return;
+  }
+  await video.play();
+  shoot.disabled = false;
+  const size = `${video.videoWidth} × ${video.videoHeight}`;
+  try {
+    await setLed(true);   // after the stream has started: the LEDs answer while the camera streams
+    light.disabled = false;
+    say(`${scope.label} · ${size} · lampu menyala`);
+  } catch (error) {
+    say(`${scope.label} · ${size} · lampu tidak bisa dinyalakan: ${error.message}`);
+  }
+}
+
+light.addEventListener("click", async () => {
+  try {
+    await setLed(!ledOn);
+    say(`Lampu ${ledOn ? "menyala" : "mati"}`);
+  } catch (error) {
+    say(`Lampu: ${error.message}`);
+  }
+});
+
+shoot.addEventListener("click", () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d").drawImage(video, 0, 0);
+  canvas.toBlob((blob) => {
+    const link = document.createElement("a");
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    link.href = URL.createObjectURL(blob);
+    link.download = `dinolite-${stamp}.jpg`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    say(`Foto ${canvas.width} × ${canvas.height} disimpan (${Math.round(blob.size / 1024)} KB)`);
+  }, "image/jpeg", 0.95);
+});
+
+// never leave the microscope lit: switched off as the page closes
+window.addEventListener("pagehide", () => { if (ledOn) setLed(false, true).catch(() => {}); });
+start().catch((error) => say(error.name === "NotAllowedError"
+  ? "Izin kamera ditolak: izinkan kamera untuk halaman ini (ikon di bilah alamat), lalu muat ulang."
+  : `Gagal: ${error.message}`));
+</script>
+</body>
+</html>
